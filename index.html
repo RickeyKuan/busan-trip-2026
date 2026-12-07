@@ -235,10 +235,12 @@
      });
    }
  }));
- // Korean phrase audio: prefer a native Korean voice when the device provides one.
+ // Korean phrase audio: serialize playback and recover Chromium's speech engine after cancel().
+ const synth=window.speechSynthesis;
  const koreanVoicePriority=['yuna','sunhi','seoyeon','heami','google 한국의','google korean','korean'];
+ let speakTimer=null, activeUtterance=null, activeButton=null, requestId=0;
  function getKoreanVoice(){
-   const voices=window.speechSynthesis.getVoices();
+   const voices=synth.getVoices();
    const korean=voices.filter(voice=>/^ko(-|_)/i.test(voice.lang));
    for(const preferred of koreanVoicePriority){
      const match=korean.find(voice=>voice.name.toLowerCase().includes(preferred));
@@ -246,22 +248,54 @@
    }
    return korean.find(voice=>voice.localService)||korean[0]||null;
  }
+ function resetSpeakButton(){
+   if(activeButton){activeButton.textContent='▶ 聽發音';activeButton.removeAttribute('aria-busy');}
+   activeButton=null;activeUtterance=null;
+ }
  document.querySelectorAll('.speak-btn[data-speak]').forEach(btn=>{
    btn.addEventListener('click',()=>{
      if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
        btn.textContent='此瀏覽器不支援語音';
        return;
      }
-     window.speechSynthesis.cancel();
-     const utterance=new SpeechSynthesisUtterance(btn.dataset.speak);
-     utterance.lang='ko-KR';
-     const koreanVoice=getKoreanVoice();
-     if(koreanVoice)utterance.voice=koreanVoice;
-     utterance.rate=1;
-     utterance.pitch=1;
-     utterance.volume=1;
-     window.speechSynthesis.speak(utterance);
+     const thisRequest=++requestId;
+     if(speakTimer){clearTimeout(speakTimer);speakTimer=null;}
+     if(activeButton&&activeButton!==btn)activeButton.textContent='▶ 聽發音';
+     activeButton=btn;
+     btn.textContent='播放中…';
+     btn.setAttribute('aria-busy','true');
+     // Chrome can leave the speech engine busy if speak() follows cancel() immediately.
+     synth.cancel();
+     synth.resume();
+     activeUtterance=null;
+     speakTimer=setTimeout(()=>{
+       speakTimer=null;
+       if(thisRequest!==requestId)return;
+       const utterance=new SpeechSynthesisUtterance(btn.dataset.speak);
+       utterance.lang='ko-KR';
+       const voice=getKoreanVoice();
+       if(voice)utterance.voice=voice;
+       utterance.rate=0.94;
+       utterance.pitch=1;
+       utterance.volume=1;
+       activeUtterance=utterance;
+       const finish=()=>{
+         if(thisRequest===requestId)resetSpeakButton();
+       };
+       utterance.onend=finish;
+       utterance.onerror=finish;
+       synth.resume();
+       synth.speak(utterance);
+       // Safety recovery for devices that fail to emit onend/onerror.
+       window.setTimeout(()=>{
+         if(thisRequest===requestId && activeUtterance===utterance && !synth.speaking && !synth.pending)finish();
+       },12000);
+     },180);
    });
+ });
+ window.addEventListener('pagehide',()=>{
+   if(speakTimer)clearTimeout(speakTimer);
+   synth.cancel();
  });
  document.querySelectorAll('[data-list]').forEach(list=>{
    const key='busan-2026-'+list.dataset.list,inputs=[...list.querySelectorAll('input')],count=list.parentElement.querySelector('.count'),bar=list.parentElement.querySelector('.progress span');
